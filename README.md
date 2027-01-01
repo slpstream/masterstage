@@ -20,6 +20,8 @@ It runs locally alongside [**Framefields**](https://github.com/gatewai-dev/frame
 - **In the browser (`mastergrade.pro` Studio Portal):** Use the zero-install 2D blocking pad to compose shots and compile deterministic prompts right inside MasterGrade.
 - **Locally (this repo + Framefields):** Render full 3D stills, segmentation masks, ControlNet depth maps, contact sheets, camera-move MP4 animatics, `.glb` blockouts, and run the stdio MCP server for AI agents.
 
+> Read the technical launch announcement and workflow deep dive: **[Launching MasterStage on Production Notes](https://notes.mastergrade.pro/masterstage/)**.
+
 ---
 
 ## Outputs
@@ -93,6 +95,7 @@ MasterStage includes a zero-dependency stdio MCP server (`src/mcp.ts`) exposing 
 | **[INSTALL.md](INSTALL.md)** | Step-by-step local installation alongside Framefields, env vars, GPU/`lavapipe` notes |
 | **[MCP.md](MCP.md)** | Stdio MCP server setup, dual-MCP config with MasterGrade, and full `stage_*` tool reference |
 | **[AGENTS.md](AGENTS.md)** | Architecture map, invariants, and staging workflow guide for AI coding & director agents |
+| **[Launch Announcement](https://notes.mastergrade.pro/masterstage/)** | Technical overview of MasterStage, Framefields conditioning passes, and the dual-MCP workflow |
 
 ---
 

@@ -6,7 +6,7 @@
 
 <p align="center">
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-caf300.svg?style=flat-square" /></a>
-  <img alt="Node.js >= 22.19" src="https://img.shields.io/badge/node-%3E%3D22.19.0-68a063.svg?style=flat-square" />
+  <img alt="Node.js 22.19+" src="https://img.shields.io/badge/node-22.19%2B-68a063.svg?style=flat-square" />
   <img alt="Framefields 3.0.2" src="https://img.shields.io/badge/framefields-3.0.2%20(Apache--2.0)-4a5568.svg?style=flat-square" />
   <img alt="Zero Electron / Zero Playwright" src="https://img.shields.io/badge/browser%20deps-zero-1b1c16.svg?style=flat-square" />
 </p>

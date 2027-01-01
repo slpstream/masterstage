@@ -1279,45 +1279,128 @@ export function mountMasterStageUI(rootEl, config) {
     return null;
   }
 
-  topCanvas.addEventListener("pointerdown", (e) => {
-    const rect = topCanvas.getBoundingClientRect();
-    const hit = hitTestTop(e.clientX - rect.left, e.clientY - rect.top, rect.width, rect.height);
-    if (!hit) return;
+  // Drag state stores *identities* (selection type + id), never object
+  // references: recompute() runs schema.normalizeScene(), which rebuilds every
+  // camera/actor/prop/light/block object, so a reference captured on
+  // pointerdown goes stale after the first pointermove.
+  function resolveSel(sel) {
+    const s = state.scene;
+    switch (sel.type) {
+      case "camera":
+        return s.camera;
+      case "endCamera":
+        return s.endCamera;
+      case "actor":
+        return s.actors.find((a) => a.id === sel.id) || null;
+      case "prop":
+        return s.props.find((p) => p.id === sel.id) || null;
+      case "light":
+        return s.lights.find((l) => l.id === sel.id) || null;
+      case "block":
+        return s.setBlocks.find((b) => b.id === sel.id) || null;
+      default:
+        return null;
+    }
+  }
+
+  function localPoint(canvas, e) {
+    const rect = canvas.getBoundingClientRect();
+    return { px: e.clientX - rect.left, py: e.clientY - rect.top, w: rect.width, h: rect.height };
+  }
+
+  // Coalesce pointermove bursts into one normalize/compile/redraw per frame.
+  let dragFrame = 0;
+  function scheduleDragApply() {
+    if (dragFrame) return;
+    dragFrame = requestAnimationFrame(() => {
+      dragFrame = 0;
+      applyDrag();
+    });
+  }
+
+  function applyDrag() {
+    const d = state.drag;
+    if (!d || !d.pending) return;
+    const obj = resolveSel(d.sel);
+    if (!obj) {
+      state.drag = null;
+      return;
+    }
+    const { px, py, w, h } = d.pending;
+    d.pending = null;
+    const snap = (v) => Math.round(v * 20) / 20;
+
+    if (d.view === "top") {
+      const [wx, wz] = pxToTop(px, py, w, h);
+      if (d.kind === "light") {
+        const dx = wx - state.scene.camera.target[0];
+        const dz = wz - state.scene.camera.target[2];
+        obj.azimuth = Math.round(Math.atan2(dx, dz) * RAD);
+      } else {
+        const vec = d.kind === "camTarget" ? obj.target : obj.position;
+        vec[0] = snap(wx + d.offset[0]);
+        vec[2] = snap(wz + d.offset[1]);
+      }
+    } else {
+      const [wz, wy] = pxToElev(px, py, w, h);
+      const vec = d.kind === "target" ? obj.target : obj.position;
+      vec[2] = snap(wz + d.offset[0]);
+      vec[1] = snap(Math.max(0.05, wy + d.offset[1]));
+    }
+    recompute();
+  }
+
+  function beginDrag(canvas, e, view, hit, anchor, toWorld) {
+    const p = localPoint(canvas, e);
+    const [ga, gb] = toWorld(p.px, p.py, p.w, p.h);
     state.selected = hit.sel;
-    state.drag = { view: "top", hit };
-    topCanvas.setPointerCapture(e.pointerId);
+    state.drag = {
+      view,
+      kind: hit.kind,
+      sel: hit.sel,
+      pointerId: e.pointerId,
+      // Keep the grab point under the cursor instead of snapping the object's
+      // centre to it on the first move.
+      offset: anchor ? [anchor[0] - ga, anchor[1] - gb] : [0, 0],
+      pending: null,
+    };
+    canvas.setPointerCapture(e.pointerId);
+    e.preventDefault();
     renderOutliner();
     renderInspector();
     drawCanvases();
-  });
+  }
 
-  topCanvas.addEventListener("pointermove", (e) => {
-    if (!state.drag || state.drag.view !== "top") return;
-    const rect = topCanvas.getBoundingClientRect();
-    const [wx, wz] = pxToTop(e.clientX - rect.left, e.clientY - rect.top, rect.width, rect.height);
-    const rx = Math.round(wx * 20) / 20;
-    const rz = Math.round(wz * 20) / 20;
-    const h = state.drag.hit;
-    if (h.kind === "camEye") {
-      h.target.position[0] = rx;
-      h.target.position[2] = rz;
-    } else if (h.kind === "camTarget") {
-      h.target.target[0] = rx;
-      h.target.target[2] = rz;
-    } else if (h.kind === "light") {
-      const dx = wx - state.scene.camera.target[0];
-      const dz = wz - state.scene.camera.target[2];
-      h.item.azimuth = Math.round(Math.atan2(dx, dz) * RAD);
-    } else if (h.item) {
-      h.item.position[0] = rx;
-      h.item.position[2] = rz;
-    }
-    recompute();
-  });
+  function moveDrag(canvas, e, view) {
+    const d = state.drag;
+    if (!d || d.view !== view || d.pointerId !== e.pointerId) return;
+    d.pending = localPoint(canvas, e);
+    scheduleDragApply();
+  }
 
-  topCanvas.addEventListener("pointerup", () => {
+  function endDrag(e) {
+    const d = state.drag;
+    if (!d || d.pointerId !== e.pointerId) return;
+    if (d.pending) applyDrag();
     state.drag = null;
+  }
+
+  topCanvas.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    const p = localPoint(topCanvas, e);
+    const hit = hitTestTop(p.px, p.py, p.w, p.h);
+    if (!hit) return;
+    const obj = hit.target || hit.item;
+    let anchor = null;
+    if (hit.kind === "camTarget") anchor = [obj.target[0], obj.target[2]];
+    else if (hit.kind !== "light") anchor = [obj.position[0], obj.position[2]];
+    beginDrag(topCanvas, e, "top", hit, anchor, pxToTop);
   });
+
+  topCanvas.addEventListener("pointermove", (e) => moveDrag(topCanvas, e, "top"));
+  topCanvas.addEventListener("pointerup", endDrag);
+  topCanvas.addEventListener("pointercancel", endDrag);
+  topCanvas.addEventListener("lostpointercapture", endDrag);
 
   topCanvas.addEventListener(
     "wheel",
@@ -1331,11 +1414,10 @@ export function mountMasterStageUI(rootEl, config) {
   );
 
   elevCanvas.addEventListener("pointerdown", (e) => {
-    const rect = elevCanvas.getBoundingClientRect();
-    const px = e.clientX - rect.left;
-    const py = e.clientY - rect.top;
+    if (e.button !== 0) return;
+    const { px, py, w, h } = localPoint(elevCanvas, e);
     const check = (cam, sel, kind) => {
-      const [x, y] = elevToPx(kind === "eye" ? cam.position[2] : cam.target[2], kind === "eye" ? cam.position[1] : cam.target[1], rect.width, rect.height);
+      const [x, y] = elevToPx(kind === "eye" ? cam.position[2] : cam.target[2], kind === "eye" ? cam.position[1] : cam.target[1], w, h);
       return Math.hypot(px - x, py - y) <= 13 ? { cam, sel, kind } : null;
     };
     const hit =
@@ -1344,33 +1426,14 @@ export function mountMasterStageUI(rootEl, config) {
       (state.scene.endCamera && check(state.scene.endCamera, { type: "endCamera", id: "endCamera" }, "eye")) ||
       (state.scene.endCamera && check(state.scene.endCamera, { type: "endCamera", id: "endCamera" }, "target"));
     if (!hit) return;
-    state.selected = hit.sel;
-    state.drag = { view: "elev", hit };
-    elevCanvas.setPointerCapture(e.pointerId);
-    renderOutliner();
-    renderInspector();
-    drawCanvases();
+    const vec = hit.kind === "eye" ? hit.cam.position : hit.cam.target;
+    beginDrag(elevCanvas, e, "elev", hit, [vec[2], vec[1]], pxToElev);
   });
 
-  elevCanvas.addEventListener("pointermove", (e) => {
-    if (!state.drag || state.drag.view !== "elev") return;
-    const rect = elevCanvas.getBoundingClientRect();
-    const [wz, wy] = pxToElev(e.clientX - rect.left, e.clientY - rect.top, rect.width, rect.height);
-    const rz = Math.round(wz * 20) / 20;
-    const ry = Math.round(Math.max(0.05, wy) * 20) / 20;
-    if (state.drag.hit.kind === "eye") {
-      state.drag.hit.cam.position[2] = rz;
-      state.drag.hit.cam.position[1] = ry;
-    } else {
-      state.drag.hit.cam.target[2] = rz;
-      state.drag.hit.cam.target[1] = ry;
-    }
-    recompute();
-  });
-
-  elevCanvas.addEventListener("pointerup", () => {
-    state.drag = null;
-  });
+  elevCanvas.addEventListener("pointermove", (e) => moveDrag(elevCanvas, e, "elev"));
+  elevCanvas.addEventListener("pointerup", endDrag);
+  elevCanvas.addEventListener("pointercancel", endDrag);
+  elevCanvas.addEventListener("lostpointercapture", endDrag);
 
   // Resize observer keeps both canvases razor sharp
   const ro = new ResizeObserver(() => drawCanvases());

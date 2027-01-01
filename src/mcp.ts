@@ -16,6 +16,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import {
   ACTOR_POSES,
+  CAMERA_PATHS,
   LIGHT_ROLES,
   PRESET_NAMES,
   SET_BLOCK_KINDS,
@@ -78,7 +79,7 @@ const TOOLS = [
   },
   {
     name: "stage_set_camera",
-    description: "Set start camera or optional endCamera keyframe in scene.json.",
+    description: "Set start camera or optional endCamera keyframe in scene.json (supports circular orbit arcs via path=\"orbit\" and orbitDeg).",
     inputSchema: {
       type: "object",
       properties: {
@@ -88,8 +89,10 @@ const TOOLS = [
         lensMm: { type: "number", minimum: 12, maximum: 300 },
         roll: { type: "number", minimum: -180, maximum: 180 },
         end: { type: "boolean", description: "If true, writes endCamera instead of start camera." },
+        path: { type: "string", enum: [...CAMERA_PATHS], description: "Camera interpolation path for endCamera (linear or orbit)." },
+        orbitDeg: { type: "number", minimum: -720, maximum: 720, description: "Signed horizontal orbit sweep in degrees for endCamera (positive = CCW from above / orbit-right)." },
       },
-      required: ["scenePath", "position", "target"],
+      required: ["scenePath"],
     },
   },
   {
@@ -235,17 +238,46 @@ async function handleToolCall(name: string, args: Record<string, any>): Promise<
   if (name === "stage_set_camera") {
     const scene = await readScene(args.scenePath);
     const isEnd = Boolean(args.end);
+    const hasOrbitDeg = args.orbitDeg !== undefined;
+    if (!(isEnd && hasOrbitDeg) && (args.position === undefined || args.target === undefined)) {
+      throw new Error('stage_set_camera requires "position" and "target" unless end=true and orbitDeg is provided.');
+    }
     const prev = isEnd ? scene.endCamera ?? scene.camera : scene.camera;
-    const next = {
-      position: args.position,
-      target: args.target,
-      lensMm: args.lensMm ?? prev.lensMm,
-      roll: args.roll ?? prev.roll ?? 0,
+    if (isEnd) {
+      const next: any = {
+        target: args.target ?? prev.target,
+        lensMm: args.lensMm ?? prev.lensMm,
+        roll: args.roll ?? prev.roll ?? 0,
+      };
+      if (args.position !== undefined) {
+        next.position = args.position;
+      } else if (!hasOrbitDeg) {
+        next.position = prev.position;
+      }
+      if (args.path !== undefined) {
+        next.path = args.path;
+      } else if (!hasOrbitDeg && scene.endCamera?.path) {
+        next.path = scene.endCamera.path;
+      }
+      if (hasOrbitDeg) {
+        next.orbitDeg = args.orbitDeg;
+      }
+      scene.endCamera = next;
+    } else {
+      scene.camera = {
+        position: args.position,
+        target: args.target,
+        lensMm: args.lensMm ?? prev.lensMm,
+        roll: args.roll ?? prev.roll ?? 0,
+      };
+    }
+    const saved = await writeScene(args.scenePath, scene);
+    return {
+      ok: true,
+      scenePath: path.resolve(args.scenePath),
+      cameraType: isEnd ? "endCamera" : "camera",
+      camera: isEnd ? saved.endCamera : saved.camera,
     };
-    if (isEnd) scene.endCamera = next;
-    else scene.camera = next;
-    await writeScene(args.scenePath, scene);
-    return { ok: true, scenePath: path.resolve(args.scenePath), cameraType: isEnd ? "endCamera" : "camera", camera: next };
   }
 
   if (name === "stage_set_lighting") {

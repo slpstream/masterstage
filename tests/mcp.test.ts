@@ -181,7 +181,35 @@ test("stdio MCP server handles initialize, all 8 stage_* tools, read-only projec
       assert.ok(renderData.files.includes(expected), `missing ${expected} in ${JSON.stringify(renderData.files)}`);
     }
 
-    // 6. Invalid input returns isError: true cleanly
+    // 6. Circular orbit endCamera without position/target + behind-camera prop culling
+    const orbitRes = await client.request("tools/call", {
+      name: "stage_set_camera",
+      arguments: { scenePath, end: true, path: "orbit", orbitDeg: 180 },
+    });
+    assert.equal(orbitRes.isError, false);
+    const orbitData = JSON.parse(orbitRes.content[0].text);
+    assert.equal(orbitData.cameraType, "endCamera");
+    assert.equal(orbitData.camera.path, "orbit");
+    assert.equal(orbitData.camera.orbitDeg, 180);
+
+    const propRes = await client.request("tools/call", {
+      name: "stage_add_prop",
+      arguments: { scenePath, id: "rear-tv-cam", label: "Rear TV Camera", src: "tv.glb", position: [0, 0, 8] },
+    });
+    assert.equal(propRes.isError, false);
+
+    const orbitDescRes = await client.request("tools/call", {
+      name: "stage_describe_shot",
+      arguments: { scenePath, format: "both", mode: "video", projectRoot: tmpDir },
+    });
+    assert.equal(orbitDescRes.isError, false);
+    const orbitDesc = JSON.parse(orbitDescRes.content[0].text);
+    assert.equal(orbitDesc.prompt.cameraMove.path, "orbit");
+    assert.equal(orbitDesc.prompt.cameraMove.type, "orbit-right");
+    assert.equal(orbitDesc.prompt.props.find((p: any) => p.id === "rear-tv-cam").inFrame, false);
+    assert.ok(!orbitDesc.mastergradeMarkdown.includes("Rear TV Camera"));
+
+    // 7. Invalid input returns isError: true cleanly
     const badRes = await client.request("tools/call", {
       name: "stage_set_camera",
       arguments: { scenePath, position: [0, 0, 0], target: [0, 0, 0], lensMm: 999 },

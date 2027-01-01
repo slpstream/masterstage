@@ -224,3 +224,100 @@ test("MasterGrade 6-block formatting, positive-only hygiene, separate not[], and
   assert.ok(videoCompiled.mastergradeMarkdown.includes("## Audio:"));
   assert.doesNotMatch(videoCompiled.mastergradeMarkdown, NEGATION_RE);
 });
+
+test("explicit circular orbit detection, positive-only copy, and intermediate depthRange sampling", () => {
+  const orbit360 = compilePrompt({
+    aspect: "16:9",
+    camera: { position: [0, 1.5, 5], target: [0, 1.2, 0], lensMm: 35 },
+    endCamera: { path: "orbit", orbitDeg: 360 },
+    actors: [{ id: "astrid", label: "Astrid", position: [0, 0, 0], height: 1.7 }],
+  });
+  assert.equal(orbit360.cameraMove.isMoving, true);
+  assert.equal(orbit360.cameraMove.path, "orbit");
+  assert.equal(orbit360.cameraMove.orbitDeg, 360);
+  assert.equal(orbit360.cameraMove.type, "orbit-right");
+  assert.match(orbit360.cameraMove.description, /360 degree orbit right/);
+  assert.doesNotMatch(orbit360.mastergradeMarkdown, NEGATION_RE);
+
+  const orbitNeg180 = compilePrompt({
+    aspect: "16:9",
+    camera: { position: [0, 1.5, 5], target: [0, 1.2, 0], lensMm: 35 },
+    endCamera: { path: "orbit", orbitDeg: -180 },
+    actors: [{ id: "astrid", label: "Astrid", position: [0, 0, 0], height: 1.7 }],
+  });
+  assert.equal(orbitNeg180.cameraMove.path, "orbit");
+  assert.equal(orbitNeg180.cameraMove.orbitDeg, -180);
+  assert.equal(orbitNeg180.cameraMove.type, "orbit-left");
+  assert.match(orbitNeg180.cameraMove.description, /180 degree orbit left/);
+  assert.doesNotMatch(orbitNeg180.mastergradeMarkdown, NEGATION_RE);
+
+  // Side prop sits closest to the orbit path at [5, 0, 0] (+90°), not at start/end [0, ±5]
+  const rangeOrbit = computeDepthRange({
+    aspect: "16:9",
+    camera: { position: [0, 1.5, 5], target: [0, 1.2, 0], lensMm: 35 },
+    endCamera: { path: "orbit", orbitDeg: 180 },
+    actors: [{ id: "a", position: [0, 0, 0], height: 1.7 }],
+    setBlocks: [{ id: "side-box", kind: "box", position: [3.2, 0, 0], size: [0.5, 0.5, 0.5] }],
+  });
+  const rangeLinear = computeDepthRange({
+    aspect: "16:9",
+    camera: { position: [0, 1.5, 5], target: [0, 1.2, 0], lensMm: 35 },
+    endCamera: { position: [0, 1.5, -5], target: [0, 1.2, 0], path: "linear" },
+    actors: [{ id: "a", position: [0, 0, 0], height: 1.7 }],
+    setBlocks: [{ id: "side-box", kind: "box", position: [3.2, 0, 0], size: [0.5, 0.5, 0.5] }],
+  });
+  assert.ok(
+    rangeOrbit.near < rangeLinear.near,
+    `expected orbit depthRange.near (${rangeOrbit.near}) < linear near (${rangeLinear.near}) because orbit passes closer to side-box`,
+  );
+});
+
+test("frustum culling hides behind-camera and off-screen actors/blocks/props from markdown while retaining JSON", () => {
+  const compiled = compilePrompt({
+    aspect: "16:9",
+    camera: { position: [0, 1.5, 5], target: [0, 1.2, 0], lensMm: 50 },
+    actors: [
+      { id: "hero", label: "Astrid", position: [0, 0, 0], height: 1.7 },
+      { id: "crew", label: "Stagehand", position: [0, 0, 8], height: 1.75 },
+    ],
+    setBlocks: [
+      { id: "plinth", label: "Center Plinth", kind: "box", position: [-0.8, 0, -0.5], size: [0.6, 0.6, 0.6] },
+      { id: "wing-crate", label: "Offscreen Crate", kind: "box", position: [-8, 0, 0], size: [0.5, 0.5, 0.5] },
+    ],
+    props: [
+      { id: "tv-cam", label: "Broadcast Camera", src: "tv-camera.glb", position: [0, 0, 7.5], scale: 1.0 },
+    ],
+  });
+
+  // Structured JSON preserves every object with accurate inFrame flags
+  assert.equal(compiled.actors.length, 2);
+  assert.equal(compiled.actors.find((a) => a.id === "hero").inFrame, true);
+  assert.equal(compiled.actors.find((a) => a.id === "crew").inFrame, false);
+  assert.equal(compiled.setBlocks.find((b) => b.id === "plinth").inFrame, true);
+  assert.equal(compiled.setBlocks.find((b) => b.id === "wing-crate").inFrame, false);
+  assert.equal(compiled.props.find((p) => p.id === "tv-cam").inFrame, false);
+
+  // Markdown & summary include only visible objects
+  assert.ok(compiled.sections.subject.includes("Astrid"));
+  assert.ok(!compiled.sections.subject.includes("Stagehand"));
+  assert.ok(compiled.sections.composition.includes("Astrid"));
+  assert.ok(compiled.sections.composition.includes("Center Plinth"));
+  assert.ok(!compiled.sections.composition.includes("Stagehand"));
+  assert.ok(!compiled.sections.composition.includes("Offscreen Crate"));
+  assert.ok(!compiled.sections.composition.includes("Broadcast Camera"));
+  assert.ok(!compiled.summary.includes("Stagehand"));
+  assert.doesNotMatch(compiled.mastergradeMarkdown, NEGATION_RE);
+});
+
+test("close-up actor remains inFrame via bounding-box frustum check even when torso midpoint is below frame", () => {
+  const compiled = compilePrompt({
+    aspect: "16:9",
+    camera: { position: [0, 1.58, 0.9], target: [0, 1.56, 0], lensMm: 85 },
+    actors: [{ id: "hero", label: "Astrid", position: [0, 0, 0], height: 1.75 }],
+  });
+  const hero = compiled.actors[0];
+  assert.ok(hero.ndcY < -1, `expected midpoint ndcY < -1 for tight CU, got ${hero.ndcY}`);
+  assert.equal(hero.inFrame, true);
+  assert.ok(compiled.sections.subject.includes("Astrid"));
+  assert.ok(compiled.sections.composition.includes("Astrid"));
+});

@@ -399,6 +399,72 @@ test("sitting and pointing poses bend limbs forward matching actor facing direct
   );
 });
 
+test("circular 180-degree orbit keeps camera on full radius at midpoint frame", async () => {
+  const ff = await loadFramefields();
+  const renderer = new ff.HeadlessMediaRenderer();
+  const W = 320;
+  const H = 180;
+
+  const scene = {
+    aspect: "16:9",
+    resolution: { width: W, height: H },
+    fps: 10,
+    durationSec: 1.1, // 11 frames -> index 5 is exact midpoint t = 0.5
+    camera: { position: [0, 1.2, 5], target: [0, 0.8, 0], lensMm: 35 },
+    endCamera: { path: "orbit", orbitDeg: 180 },
+    actors: [],
+    setBlocks: [
+      { id: "red-box", kind: "box", position: [-1.2, 0, 0], size: [1.0, 1.6, 1.0], maskColor: "#ff0000" },
+      { id: "blue-box", kind: "box", position: [1.2, 0, 0], size: [1.0, 1.6, 1.0], maskColor: "#0000ff" },
+    ],
+    environment: { floor: false, floorGrid: false },
+  };
+
+  const maskAnimComp = buildComposition(ff, scene as any, {
+    pass: "mask",
+    cameraMode: "animate",
+    fps: 10,
+    durationFrames: 11,
+  });
+
+  // Midpoint frame (t = 0.5): camera must be at [+5, 1.2, 0] looking along -X at origin.
+  // Blue box (+1.2) is directly in front of the camera and occludes the red box (-1.2).
+  const midRgba = await maskAnimComp.renderFrame({ frame: 5, format: "rgba", renderer });
+  let blueCount = 0;
+  let redCount = 0;
+  for (let i = 0; i < midRgba.length; i += 4) {
+    const r = midRgba[i];
+    const g = midRgba[i + 1];
+    const b = midRgba[i + 2];
+    if (b > 180 && r < 80 && g < 80) blueCount++;
+    if (r > 180 && b < 80 && g < 80) redCount++;
+  }
+  assert.ok(blueCount > 500, `expected blue box clearly visible from +X orbit midpoint, got ${blueCount} px`);
+  assert.ok(
+    blueCount > redCount * 2,
+    `expected blue box to dominate/occlude red box at orbit midpoint (blue=${blueCount}, red=${redCount})`,
+  );
+
+  // Confirm frame 0 sees both boxes side by side (red left, blue right)
+  const startRgba = await maskAnimComp.renderFrame({ frame: 0, format: "rgba", renderer });
+  let redSumX = 0;
+  let redStart = 0;
+  let blueSumX = 0;
+  let blueStart = 0;
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const off = (y * W + x) * 4;
+      const r = startRgba[off];
+      const g = startRgba[off + 1];
+      const b = startRgba[off + 2];
+      if (r > 180 && b < 80 && g < 80) { redSumX += x; redStart++; }
+      if (b > 180 && r < 80 && g < 80) { blueSumX += x; blueStart++; }
+    }
+  }
+  assert.ok(redStart > 300 && blueStart > 300, `expected both boxes visible at frame 0 (red=${redStart}, blue=${blueStart})`);
+  assert.ok(redSumX / redStart < blueSumX / blueStart, "red box should be screen-left of blue box at frame 0");
+});
+
 test("flush Dawn handles on exit", () => {
   setImmediate(() => process.exit(0));
 });

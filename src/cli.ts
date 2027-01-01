@@ -88,7 +88,7 @@ Usage:
   masterstage validate <scene.json>
   masterstage describe <scene.json> [--format json|markdown|mastergrade] [--mode photo|video] [--project-root <dir>]
   masterstage place-actor <scene.json> --id <id> --pos x,y,z [--pose standing] [--height 1.75] [--facing 0] [--head-yaw 0] [--character-ref <ref>] [--label <label>] [--primary]
-  masterstage set-camera <scene.json> --pos x,y,z --target x,y,z [--lens 35] [--roll 0] [--end]
+  masterstage set-camera <scene.json> --pos x,y,z --target x,y,z [--lens 35] [--roll 0] [--end] [--path linear|orbit] [--orbit-deg <deg>]
   masterstage set-lighting <scene.json> --id <id> --role key --azimuth -40 --elevation 30 [--kelvin 3600] [--intensity 1.8] [--shadow true|false]
   masterstage add-block <scene.json> --id <id> --kind wall --pos x,y,z [--size w,h,d] [--rotation-y 0] [--color #rrggbb]
   masterstage add-prop <scene.json> --id <id> --src <file.glb> --pos x,y,z [--scale 1] [--rotation-y 0]
@@ -208,18 +208,44 @@ async function main(): Promise<void> {
 
   if (command === "set-camera") {
     const filePath = positionals[0];
-    if (!filePath) throw new Error("Usage: masterstage set-camera <scene.json> --pos x,y,z --target x,y,z [--lens 35] [--end]");
+    if (!filePath) {
+      throw new Error(
+        "Usage: masterstage set-camera <scene.json> --pos x,y,z --target x,y,z [--lens 35] [--end] [--path linear|orbit] [--orbit-deg <deg>]",
+      );
+    }
     const scene = normalizeScene(await readSceneFile(filePath));
     const isEnd = Boolean(flags.end);
     const prev = isEnd ? scene.endCamera ?? scene.camera : scene.camera;
-    const next = {
-      position: flags.pos !== undefined ? parseVec3(flags.pos, "pos") : prev.position,
-      target: flags.target !== undefined ? parseVec3(flags.target, "target") : prev.target,
-      lensMm: flags.lens !== undefined ? parseNum(flags.lens, "lens") : prev.lensMm,
-      roll: flags.roll !== undefined ? parseNum(flags.roll, "roll") : prev.roll,
-    };
-    if (isEnd) scene.endCamera = next;
-    else scene.camera = next;
+    if (isEnd) {
+      const orbitDeg = flags["orbit-deg"] !== undefined ? parseNum(flags["orbit-deg"], "orbit-deg") : undefined;
+      const pathMode = typeof flags.path === "string" ? flags.path : undefined;
+      const next: any = {
+        target: flags.target !== undefined ? parseVec3(flags.target, "target") : prev.target,
+        lensMm: flags.lens !== undefined ? parseNum(flags.lens, "lens") : prev.lensMm,
+        roll: flags.roll !== undefined ? parseNum(flags.roll, "roll") : prev.roll,
+      };
+      if (flags.pos !== undefined) {
+        next.position = parseVec3(flags.pos, "pos");
+      } else if (orbitDeg === undefined) {
+        next.position = prev.position;
+      }
+      if (pathMode !== undefined) {
+        next.path = pathMode;
+      } else if (orbitDeg === undefined && scene.endCamera?.path) {
+        next.path = scene.endCamera.path;
+      }
+      if (orbitDeg !== undefined) {
+        next.orbitDeg = orbitDeg;
+      }
+      scene.endCamera = next;
+    } else {
+      scene.camera = {
+        position: flags.pos !== undefined ? parseVec3(flags.pos, "pos") : prev.position,
+        target: flags.target !== undefined ? parseVec3(flags.target, "target") : prev.target,
+        lensMm: flags.lens !== undefined ? parseNum(flags.lens, "lens") : prev.lensMm,
+        roll: flags.roll !== undefined ? parseNum(flags.roll, "roll") : prev.roll,
+      };
+    }
     await writeSceneFile(filePath, scene);
     console.log(`Updated ${isEnd ? "endCamera" : "camera"} in ${path.resolve(filePath)}.`);
     return;

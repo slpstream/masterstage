@@ -2,6 +2,7 @@ import {
   computeLensFov,
   kelvinToHex,
   normalizeScene,
+  sampleCameraAt,
   type SceneSpec,
   type Vec3,
 } from "./schema.js";
@@ -804,24 +805,65 @@ export function buildComposition(
   });
 
   if (cameraMode === "animate" && activeEnd !== null && durationFrames > 1) {
-    const endEye = sceneToFramefieldsPos(activeEnd.position);
-    const endTarget = applyStraightVerticalRollGuard(
-      endEye,
-      sceneToFramefieldsPos(activeEnd.target),
-      activeEnd.roll,
-    );
-    const endFov = computeLensFov(activeEnd.lensMm, scene.aspect);
     const lastFrame = durationFrames - 1;
-    const anim = LayerAnimation.create()
-      .fromTo("cameraX", startEye[0], endEye[0], { start: 0, end: lastFrame, ease: "none" })
-      .fromTo("cameraY", startEye[1], endEye[1], { start: 0, end: lastFrame, ease: "none" })
-      .fromTo("cameraZ", startEye[2], endEye[2], { start: 0, end: lastFrame, ease: "none" })
-      .fromTo("targetX", startTarget[0], endTarget[0], { start: 0, end: lastFrame, ease: "none" })
-      .fromTo("targetY", startTarget[1], endTarget[1], { start: 0, end: lastFrame, ease: "none" })
-      .fromTo("targetZ", startTarget[2], endTarget[2], { start: 0, end: lastFrame, ease: "none" })
-      .fromTo("cameraFov", startFov.vFovDeg, endFov.vFovDeg, { start: 0, end: lastFrame, ease: "none" })
-      .fromTo("cameraRoll", scene.camera.roll, activeEnd.roll, { start: 0, end: lastFrame, ease: "none" });
-    camLayer.animate(anim);
+    if (activeEnd.path === "orbit") {
+      const xs: Array<[number, number, string]> = [];
+      const ys: Array<[number, number, string]> = [];
+      const zs: Array<[number, number, string]> = [];
+      const txs: Array<[number, number, string]> = [];
+      const tys: Array<[number, number, string]> = [];
+      const tzs: Array<[number, number, string]> = [];
+      const fovs: Array<[number, number, string]> = [];
+      const rolls: Array<[number, number, string]> = [];
+
+      for (let frame = 0; frame <= lastFrame; frame++) {
+        const sample = sampleCameraAt(scene, frame / lastFrame);
+        const sEye = sceneToFramefieldsPos(sample.position);
+        const sTgt = applyStraightVerticalRollGuard(
+          sEye,
+          sceneToFramefieldsPos(sample.target),
+          sample.roll,
+        );
+        const sFov = computeLensFov(sample.lensMm, scene.aspect).vFovDeg;
+        xs.push([frame, sEye[0], "none"]);
+        ys.push([frame, sEye[1], "none"]);
+        zs.push([frame, sEye[2], "none"]);
+        txs.push([frame, sTgt[0], "none"]);
+        tys.push([frame, sTgt[1], "none"]);
+        tzs.push([frame, sTgt[2], "none"]);
+        fovs.push([frame, sFov, "none"]);
+        rolls.push([frame, sample.roll, "none"]);
+      }
+
+      const anim = LayerAnimation.create()
+        .keys("cameraX", xs)
+        .keys("cameraY", ys)
+        .keys("cameraZ", zs)
+        .keys("targetX", txs)
+        .keys("targetY", tys)
+        .keys("targetZ", tzs)
+        .keys("cameraFov", fovs)
+        .keys("cameraRoll", rolls);
+      camLayer.animate(anim);
+    } else {
+      const endEye = sceneToFramefieldsPos(activeEnd.position);
+      const endTarget = applyStraightVerticalRollGuard(
+        endEye,
+        sceneToFramefieldsPos(activeEnd.target),
+        activeEnd.roll,
+      );
+      const endFov = computeLensFov(activeEnd.lensMm, scene.aspect);
+      const anim = LayerAnimation.create()
+        .fromTo("cameraX", startEye[0], endEye[0], { start: 0, end: lastFrame, ease: "none" })
+        .fromTo("cameraY", startEye[1], endEye[1], { start: 0, end: lastFrame, ease: "none" })
+        .fromTo("cameraZ", startEye[2], endEye[2], { start: 0, end: lastFrame, ease: "none" })
+        .fromTo("targetX", startTarget[0], endTarget[0], { start: 0, end: lastFrame, ease: "none" })
+        .fromTo("targetY", startTarget[1], endTarget[1], { start: 0, end: lastFrame, ease: "none" })
+        .fromTo("targetZ", startTarget[2], endTarget[2], { start: 0, end: lastFrame, ease: "none" })
+        .fromTo("cameraFov", startFov.vFovDeg, endFov.vFovDeg, { start: 0, end: lastFrame, ease: "none" })
+        .fromTo("cameraRoll", scene.camera.roll, activeEnd.roll, { start: 0, end: lastFrame, ease: "none" });
+      camLayer.animate(anim);
+    }
   }
   comp.add(camLayer);
 

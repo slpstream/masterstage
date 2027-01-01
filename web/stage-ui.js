@@ -683,7 +683,45 @@ export function mountMasterStageUI(rootEl, config) {
           }),
         );
       } else if (isEnd) {
-        inspectorBodyEl.appendChild(
+        const currentPath = cam.path || "linear";
+        const currentSweep =
+          typeof schema.computeOrbitSweepDeg === "function"
+            ? schema.computeOrbitSweepDeg(state.scene.camera, cam)
+            : (cam.orbitDeg ?? 0);
+        const pathRow = [
+          selectInput("Path", currentPath, schema.CAMERA_PATHS || ["linear", "orbit"], (v) => {
+            cam.path = v;
+            if (v === "linear") {
+              delete cam.orbitDeg;
+            } else if (cam.orbitDeg === undefined && typeof schema.computeOrbitSweepDeg === "function") {
+              cam.orbitDeg = Math.round(schema.computeOrbitSweepDeg(state.scene.camera, cam) * 10) / 10;
+            }
+            renderInspector();
+          }),
+        ];
+        if (currentPath === "orbit") {
+          pathRow.push(
+            numInput("Orbit (°)", currentSweep, 5, (v) => {
+              const clamped = Math.max(-720, Math.min(720, v));
+              cam.orbitDeg = clamped;
+              const derived = schema.normalizeScene({
+                ...state.scene,
+                endCamera: {
+                  target: cam.target,
+                  lensMm: cam.lensMm,
+                  roll: cam.roll,
+                  path: "orbit",
+                  orbitDeg: clamped,
+                },
+              });
+              if (derived.endCamera) {
+                cam.position = [...derived.endCamera.position];
+              }
+            }, -720, 720),
+          );
+        }
+        inspectorBodyEl.append(
+          el("div", { class: currentPath === "orbit" ? "ms-field-grid" : "ms-field" }, pathRow),
           el("button", { class: "ms-btn ms-btn-sm is-danger", type: "button", onClick: deleteSelected, text: "Remove End Camera" }),
         );
       }
@@ -1067,18 +1105,44 @@ export function mountMasterStageUI(rootEl, config) {
       ctx.restore();
     }
 
-    // Camera frustums + motion arrow
+    // Camera frustums + motion path (arc for orbit, line for linear)
     if (state.scene.endCamera) {
       drawFrustumTop(ctx, state.scene.endCamera, w, h, true);
-      const [spx, spy] = topToPx(state.scene.camera.position[0], state.scene.camera.position[2], w, h);
-      const [epx, epy] = topToPx(state.scene.endCamera.position[0], state.scene.endCamera.position[2], w, h);
       ctx.save();
       ctx.strokeStyle = "#caf300";
       ctx.setLineDash([4, 3]);
       ctx.beginPath();
-      ctx.moveTo(spx, spy);
-      ctx.lineTo(epx, epy);
-      ctx.stroke();
+      if (state.scene.endCamera.path === "orbit" && typeof schema.sampleCameraAt === "function") {
+        const steps = 36;
+        let midPx = null;
+        let prevMidPx = null;
+        for (let i = 0; i <= steps; i++) {
+          const sample = schema.sampleCameraAt(state.scene, i / steps);
+          const [px, py] = topToPx(sample.position[0], sample.position[2], w, h);
+          if (i === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+          if (i === Math.floor(steps / 2) - 1) prevMidPx = [px, py];
+          if (i === Math.floor(steps / 2)) midPx = [px, py];
+        }
+        ctx.stroke();
+        if (prevMidPx && midPx) {
+          const ang = Math.atan2(midPx[1] - prevMidPx[1], midPx[0] - prevMidPx[0]);
+          ctx.setLineDash([]);
+          ctx.fillStyle = "#caf300";
+          ctx.beginPath();
+          ctx.moveTo(midPx[0] + Math.cos(ang) * 5, midPx[1] + Math.sin(ang) * 5);
+          ctx.lineTo(midPx[0] + Math.cos(ang + 2.5) * 6, midPx[1] + Math.sin(ang + 2.5) * 6);
+          ctx.lineTo(midPx[0] + Math.cos(ang - 2.5) * 6, midPx[1] + Math.sin(ang - 2.5) * 6);
+          ctx.closePath();
+          ctx.fill();
+        }
+      } else {
+        const [spx, spy] = topToPx(state.scene.camera.position[0], state.scene.camera.position[2], w, h);
+        const [epx, epy] = topToPx(state.scene.endCamera.position[0], state.scene.endCamera.position[2], w, h);
+        ctx.moveTo(spx, spy);
+        ctx.lineTo(epx, epy);
+        ctx.stroke();
+      }
       ctx.restore();
     }
     drawFrustumTop(ctx, state.scene.camera, w, h, false);

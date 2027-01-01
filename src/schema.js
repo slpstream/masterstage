@@ -113,6 +113,12 @@ export const LIGHT_ROLES = Object.freeze([
   "practical",
 ]);
 
+/** @type {readonly string[]} */
+export const CAMERA_PATHS = Object.freeze([
+  "linear",
+  "orbit",
+]);
+
 /** High-contrast semantic ID colors for actors (shared between mask.png and 2D blocking pad). */
 export const ACTOR_SEMANTIC_PALETTE = Object.freeze([
   "#ff3b5c",
@@ -163,11 +169,15 @@ export const DEFAULT_BLOCK_SIZES = Object.freeze({
  * @property {number} lensMm
  * @property {number} [roll]
  *
+ * @typedef {"linear" | "orbit"} CameraPathMode
+ *
  * @typedef {Object} EndCameraSpec
- * @property {Vec3} position
- * @property {Vec3} target
+ * @property {Vec3} [position]
+ * @property {Vec3} [target]
  * @property {number} [lensMm]
  * @property {number} [roll]
+ * @property {CameraPathMode} [path]
+ * @property {number} [orbitDeg]
  *
  * @typedef {Object} ActorSpec
  * @property {string} id
@@ -364,23 +374,134 @@ export function kelvinToHex(kelvin) {
 }
 
 /**
+ * @param {number} n
+ * @returns {number}
+ */
+function round6(n) {
+  const r = Math.round(n * 1e6) / 1e6;
+  return Object.is(r, -0) ? 0 : r;
+}
+
+/**
+ * Computes the signed horizontal orbit sweep in degrees (positive = CCW from above / orbit-right).
+ * Uses explicit `endCamera.orbitDeg` when provided, otherwise the shortest signed azimuth delta.
+ *
+ * @param {CameraSpec} camera
+ * @param {Pick<EndCameraSpec, "position" | "target" | "orbitDeg">} endCamera
+ * @returns {number}
+ */
+export function computeOrbitSweepDeg(camera, endCamera) {
+  if (typeof endCamera.orbitDeg === "number" && Number.isFinite(endCamera.orbitDeg)) {
+    return endCamera.orbitDeg;
+  }
+  const endTarget = endCamera.target ?? camera.target;
+  const endPos = endCamera.position ?? camera.position;
+  const startAz = Math.atan2(camera.position[0] - camera.target[0], camera.position[2] - camera.target[2]);
+  const endAz = Math.atan2(endPos[0] - endTarget[0], endPos[2] - endTarget[2]);
+  let delta = endAz - startAz;
+  while (delta > Math.PI) delta -= 2 * Math.PI;
+  while (delta <= -Math.PI) delta += 2 * Math.PI;
+  return (delta * 180) / Math.PI;
+}
+
+/**
+ * Samples the interpolated camera state at normalized time `t` in `[0, 1]`.
+ * Uses circular/helical arc interpolation around the interpolated target when `endCamera.path === "orbit"`.
+ *
+ * @param {ReturnType<typeof normalizeScene>} normalizedScene
+ * @param {number} t
+ * @returns {Required<CameraSpec>}
+ */
+export function sampleCameraAt(normalizedScene, t) {
+  const u = Math.max(0, Math.min(1, t));
+  const cam = normalizedScene.camera;
+  const end = normalizedScene.endCamera;
+
+  if (!end || u === 0) {
+    return {
+      position: [cam.position[0], cam.position[1], cam.position[2]],
+      target: [cam.target[0], cam.target[1], cam.target[2]],
+      lensMm: cam.lensMm,
+      roll: cam.roll,
+    };
+  }
+  if (u === 1) {
+    return {
+      position: [end.position[0], end.position[1], end.position[2]],
+      target: [end.target[0], end.target[1], end.target[2]],
+      lensMm: end.lensMm,
+      roll: end.roll,
+    };
+  }
+
+  /** @type {Vec3} */
+  const target = [
+    cam.target[0] + (end.target[0] - cam.target[0]) * u,
+    cam.target[1] + (end.target[1] - cam.target[1]) * u,
+    cam.target[2] + (end.target[2] - cam.target[2]) * u,
+  ];
+  const lensMm = cam.lensMm + (end.lensMm - cam.lensMm) * u;
+  const roll = cam.roll + (end.roll - cam.roll) * u;
+
+  if (end.path === "orbit") {
+    const dx0 = cam.position[0] - cam.target[0];
+    const dz0 = cam.position[2] - cam.target[2];
+    const r0 = Math.hypot(dx0, dz0);
+    const dx1 = end.position[0] - end.target[0];
+    const dz1 = end.position[2] - end.target[2];
+    const r1 = Math.hypot(dx1, dz1);
+
+    if (r0 > 1e-6 || r1 > 1e-6) {
+      const startAz = r0 > 1e-6 ? Math.atan2(dx0, dz0) : Math.atan2(dx1, dz1);
+      const sweepRad = (computeOrbitSweepDeg(cam, end) * Math.PI) / 180;
+      const az = startAz + sweepRad * u;
+      const r = r0 + (r1 - r0) * u;
+      const y = cam.position[1] + (end.position[1] - cam.position[1]) * u;
+      return {
+        position: [target[0] + r * Math.sin(az), y, target[2] + r * Math.cos(az)],
+        target,
+        lensMm,
+        roll,
+      };
+    }
+  }
+
+  return {
+    position: [
+      cam.position[0] + (end.position[0] - cam.position[0]) * u,
+      cam.position[1] + (end.position[1] - cam.position[1]) * u,
+      cam.position[2] + (end.position[2] - cam.position[2]) * u,
+    ],
+    target,
+    lensMm,
+    roll,
+  };
+}
+
+/**
  * Validates a camera object (`camera` or `endCamera`).
  *
  * @param {unknown} cam
  * @param {string} path
  * @param {boolean} requireLens
  * @param {ValidationIssue[]} errors
+ * @param {{ optionalPosTarget?: boolean }} [opts]
  */
-function validateCamera(cam, path, requireLens, errors) {
+function validateCamera(cam, path, requireLens, errors, opts = {}) {
   if (!isPlainObject(cam)) {
     errors.push({ path, message: "must be an object with position and target." });
     return;
   }
-  if (!isVec3(cam.position)) {
-    errors.push({ path: `${path}.position`, message: "must be a 3-number array [x, y, z] in meters." });
+  const optionalPosTarget = Boolean(opts.optionalPosTarget);
+  if (!optionalPosTarget || cam.position !== undefined) {
+    if (!isVec3(cam.position)) {
+      errors.push({ path: `${path}.position`, message: "must be a 3-number array [x, y, z] in meters." });
+    }
   }
-  if (!isVec3(cam.target)) {
-    errors.push({ path: `${path}.target`, message: "must be a 3-number array [x, y, z] in meters." });
+  if (!optionalPosTarget || cam.target !== undefined) {
+    if (!isVec3(cam.target)) {
+      errors.push({ path: `${path}.target`, message: "must be a 3-number array [x, y, z] in meters." });
+    }
   }
   if (isVec3(cam.position) && isVec3(cam.target) && dist3(cam.position, cam.target) <= 1e-4) {
     errors.push({ path, message: "position and target must be separated by more than 0.0001 m." });
@@ -465,7 +586,53 @@ export function validateScene(input) {
   validateCamera(input.camera, "camera", true, errors);
 
   if (input.endCamera !== undefined && input.endCamera !== null) {
-    validateCamera(input.endCamera, "endCamera", false, errors);
+    if (!isPlainObject(input.endCamera)) {
+      errors.push({ path: "endCamera", message: "must be an object with position and target." });
+    } else {
+      const endCam = input.endCamera;
+      if (endCam.path !== undefined && !CAMERA_PATHS.includes(endCam.path)) {
+        errors.push({
+          path: "endCamera.path",
+          message: `must be one of ${CAMERA_PATHS.join(", ")}.`,
+        });
+      }
+      if (endCam.orbitDeg !== undefined) {
+        if (!isFiniteNumber(endCam.orbitDeg) || endCam.orbitDeg < -720 || endCam.orbitDeg > 720) {
+          errors.push({
+            path: "endCamera.orbitDeg",
+            message: "must be a finite number between -720 and 720 degrees.",
+          });
+        }
+        if (endCam.path === "linear") {
+          errors.push({
+            path: "endCamera.orbitDeg",
+            message: 'cannot be set when endCamera.path is "linear".',
+          });
+        }
+      }
+      const effectivePath = endCam.path ?? (endCam.orbitDeg !== undefined ? "orbit" : "linear");
+      const canOmitPosTarget = effectivePath === "orbit" && endCam.orbitDeg !== undefined;
+      validateCamera(endCam, "endCamera", false, errors, { optionalPosTarget: canOmitPosTarget });
+
+      if (
+        canOmitPosTarget &&
+        isPlainObject(input.camera) &&
+        isVec3(input.camera.position) &&
+        isVec3(input.camera.target)
+      ) {
+        const resolvedTarget = isVec3(endCam.target) ? endCam.target : input.camera.target;
+        const horizRadius = Math.hypot(
+          input.camera.position[0] - resolvedTarget[0],
+          input.camera.position[2] - resolvedTarget[2],
+        );
+        if (horizRadius <= 1e-4) {
+          errors.push({
+            path: "endCamera.orbitDeg",
+            message: "cannot horizontally orbit a straight-vertical camera with zero horizontal radius.",
+          });
+        }
+      }
+    }
   }
 
   if (input.depthRange !== undefined && input.depthRange !== null) {
@@ -729,7 +896,7 @@ export function validateScene(input) {
  * Throws `SceneValidationError` if validation fails.
  *
  * @param {unknown} input
- * @returns {Required<Omit<SceneSpec, "endCamera" | "depthRange" | "primaryActor" | "mastergrade">> & { endCamera: Required<EndCameraSpec> | null, depthRange: { near: number, far: number } | null, primaryActor: string | null, mastergrade: MasterGradeMeta }}
+ * @returns {Required<Omit<SceneSpec, "endCamera" | "depthRange" | "primaryActor" | "mastergrade">> & { endCamera: { position: Vec3, target: Vec3, lensMm: number, roll: number, path: CameraPathMode, orbitDeg?: number } | null, depthRange: { near: number, far: number } | null, primaryActor: string | null, mastergrade: MasterGradeMeta }}
  */
 export function normalizeScene(input) {
   const { valid, errors } = validateScene(input);
@@ -748,15 +915,41 @@ export function normalizeScene(input) {
     roll: src.camera.roll ?? 0,
   };
 
-  /** @type {Required<EndCameraSpec> | null} */
-  const endCamera = src.endCamera
-    ? {
-        position: [src.endCamera.position[0], src.endCamera.position[1], src.endCamera.position[2]],
-        target: [src.endCamera.target[0], src.endCamera.target[1], src.endCamera.target[2]],
-        lensMm: src.endCamera.lensMm ?? camera.lensMm,
-        roll: src.endCamera.roll ?? camera.roll,
-      }
-    : null;
+  /** @type {{ position: Vec3, target: Vec3, lensMm: number, roll: number, path: CameraPathMode, orbitDeg?: number } | null} */
+  let endCamera = null;
+  if (src.endCamera) {
+    const endPath = /** @type {CameraPathMode} */ (
+      src.endCamera.path ?? (src.endCamera.orbitDeg !== undefined ? "orbit" : "linear")
+    );
+    /** @type {Vec3} */
+    const endTarget = src.endCamera.target
+      ? [src.endCamera.target[0], src.endCamera.target[1], src.endCamera.target[2]]
+      : [camera.target[0], camera.target[1], camera.target[2]];
+    /** @type {Vec3} */
+    let endPosition;
+    if (src.endCamera.position) {
+      endPosition = [src.endCamera.position[0], src.endCamera.position[1], src.endCamera.position[2]];
+    } else {
+      const dx = camera.position[0] - endTarget[0];
+      const dz = camera.position[2] - endTarget[2];
+      const r = Math.hypot(dx, dz);
+      const startAz = Math.atan2(dx, dz);
+      const az = startAz + ((src.endCamera.orbitDeg ?? 0) * Math.PI) / 180;
+      endPosition = [
+        round6(endTarget[0] + r * Math.sin(az)),
+        camera.position[1],
+        round6(endTarget[2] + r * Math.cos(az)),
+      ];
+    }
+    endCamera = {
+      position: endPosition,
+      target: endTarget,
+      lensMm: src.endCamera.lensMm ?? camera.lensMm,
+      roll: src.endCamera.roll ?? camera.roll,
+      path: endPath,
+      ...(src.endCamera.orbitDeg !== undefined ? { orbitDeg: src.endCamera.orbitDeg } : {}),
+    };
+  }
 
   const actors = (src.actors ?? []).map((actor, i) => ({
     id: actor.id,

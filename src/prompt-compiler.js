@@ -12,7 +12,9 @@ import {
   CONVENTIONS,
   SCHEMA_VERSION,
   computeLensFov,
+  computeOrbitSweepDeg,
   normalizeScene,
+  sampleCameraAt,
 } from "./schema.js";
 
 /** @typedef {import("./schema.js").Vec3} Vec3 */
@@ -176,9 +178,146 @@ export function classifyShotSize(standingHeight, depthAlongForward, vFovRad) {
   return { code: "ECU", label: "extreme close-up", heightPercent: round(heightPercent, 2) };
 }
 
+/** Edges of an 8-corner axis-ordered box (bit 0 = x, bit 1 = y, bit 2 = z). */
+const BOX_EDGES = Object.freeze([
+  [0, 1], [2, 3], [4, 5], [6, 7],
+  [0, 2], [1, 3], [4, 6], [5, 7],
+  [0, 4], [1, 5], [2, 6], [3, 7],
+]);
+
+const NEAR_EPS = 1e-4;
+
+/**
+ * Generates the 8 corners of an actor's bounding box in consistent bit ordering (x, y, z).
+ *
+ * @param {{ position: Vec3, height: number }} actor
+ * @returns {Vec3[]}
+ */
+function actorBoundsCorners(actor) {
+  const [x, y, z] = actor.position;
+  const h = actor.height;
+  const r = 0.25;
+  /** @type {Vec3[]} */
+  const out = [];
+  for (const dz of [-r, r]) {
+    for (const dy of [0, h]) {
+      for (const dx of [-r, r]) {
+        out.push([x + dx, y + dy, z + dz]);
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Generates the 8 corners of a rotated set block bounding box in consistent bit ordering (x, y, z).
+ *
+ * @param {{ position: Vec3, size: Vec3, rotationY: number }} block
+ * @returns {Vec3[]}
+ */
+function blockBoundsCorners(block) {
+  const [x, y, z] = block.position;
+  const [w, h, d] = block.size;
+  const hw = w * 0.5;
+  const hd = d * 0.5;
+  const rot = block.rotationY * DEG;
+  const cos = Math.cos(rot);
+  const sin = Math.sin(rot);
+  /** @type {Vec3[]} */
+  const out = [];
+  for (const lz of [-hd, hd]) {
+    for (const ly of [0, h]) {
+      for (const lx of [-hw, hw]) {
+        const wx = x + lx * cos + lz * sin;
+        const wz = z - lx * sin + lz * cos;
+        out.push([wx, y + ly, wz]);
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Generates the 8 corners of a prop's bounding box in consistent bit ordering (x, y, z).
+ *
+ * @param {{ position: Vec3, scale: Vec3 }} prop
+ * @returns {Vec3[]}
+ */
+function propBoundsCorners(prop) {
+  const [x, y, z] = prop.position;
+  const r = Math.max(0.25, Math.max(prop.scale[0], prop.scale[1], prop.scale[2]) * 0.5);
+  /** @type {Vec3[]} */
+  const out = [];
+  for (const dz of [-r, r]) {
+    for (const dy of [0, r * 2]) {
+      for (const dx of [-r, r]) {
+        out.push([x + dx, y + dy, z + dz]);
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Exact 3D bounding-box visibility check against the camera frustum with near-plane edge clipping.
+ *
+ * @param {Vec3[]} corners
+ * @param {ReturnType<typeof computeCameraBasis>} basis
+ * @returns {boolean}
+ */
+function isBoxInFrustum(corners, basis) {
+  const camPts = corners.map((pt) => {
+    const rel = sub(pt, basis.position);
+    return /** @type {Vec3} */ ([
+      dot(rel, basis.right),
+      dot(rel, basis.up),
+      dot(rel, basis.forward),
+    ]);
+  });
+
+  if (camPts.every((p) => p[2] <= NEAR_EPS)) return false;
+
+  /** @type {Vec3[]} */
+  const clipped = [];
+  for (const p of camPts) {
+    if (p[2] > NEAR_EPS) clipped.push(p);
+  }
+  for (const [i, j] of BOX_EDGES) {
+    const a = camPts[i];
+    const b = camPts[j];
+    const aIn = a[2] > NEAR_EPS;
+    const bIn = b[2] > NEAR_EPS;
+    if (aIn !== bIn) {
+      const t = (NEAR_EPS - a[2]) / (b[2] - a[2]);
+      clipped.push([
+        a[0] + (b[0] - a[0]) * t,
+        a[1] + (b[1] - a[1]) * t,
+        NEAR_EPS,
+      ]);
+    }
+  }
+
+  const tanH = Math.tan(basis.fov.hFovRad / 2);
+  const tanV = Math.tan(basis.fov.vFovRad / 2);
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const p of clipped) {
+    const nx = p[0] / (p[2] * tanH);
+    const ny = p[1] / (p[2] * tanV);
+    if (nx < minX) minX = nx;
+    if (nx > maxX) maxX = nx;
+    if (ny < minY) minY = ny;
+    if (ny > maxY) maxY = ny;
+  }
+  return maxX >= -1 && minX <= 1 && maxY >= -1 && minY <= 1;
+}
+
 /**
  * Computes one shared depth map range `{ near, far }` in meters across both
- * `startCamera` and `endCamera`, excluding `backdrop` blocks and the outer floor.
+ * `startCamera` and `endCamera` (sampling intermediate points along orbit arcs),
+ * excluding `backdrop` blocks and the outer floor.
  *
  * @param {SceneSpec} sceneInput
  * @returns {{ near: number, far: number, mode: "explicit" | "auto", curve: "radial-smoothstep-srgb" }}
@@ -212,37 +351,25 @@ export function computeDepthRange(sceneInput) {
 
   for (const block of scene.setBlocks) {
     if (block.kind === "backdrop") continue;
-    const [x, y, z] = block.position;
-    const [w, h, d] = block.size;
-    const hw = w * 0.5;
-    const hd = d * 0.5;
-    const rot = block.rotationY * DEG;
-    const cos = Math.cos(rot);
-    const sin = Math.sin(rot);
-    for (const lx of [-hw, hw]) {
-      for (const ly of [0, h]) {
-        for (const lz of [-hd, hd]) {
-          const wx = x + lx * cos + lz * sin;
-          const wz = z - lx * sin + lz * cos;
-          points.push([wx, y + ly, wz]);
-        }
-      }
-    }
+    points.push(...blockBoundsCorners(block));
   }
 
   for (const prop of scene.props) {
-    const [x, y, z] = prop.position;
-    const r = Math.max(0.25, Math.max(prop.scale[0], prop.scale[1], prop.scale[2]) * 0.5);
-    for (const dx of [-r, r]) {
-      for (const dy of [0, r * 2]) {
-        for (const dz of [-r, r]) {
-          points.push([x + dx, y + dy, z + dz]);
-        }
-      }
-    }
+    points.push(...propBoundsCorners(prop));
   }
 
-  const cameras = scene.endCamera ? [scene.camera, scene.endCamera] : [scene.camera];
+  /** @type {CameraSpec[]} */
+  let cameras;
+  if (scene.endCamera?.path === "orbit") {
+    const sweepDeg = computeOrbitSweepDeg(scene.camera, scene.endCamera);
+    const steps = Math.max(4, Math.ceil(Math.abs(sweepDeg) / 30));
+    cameras = [];
+    for (let i = 0; i <= steps; i++) {
+      cameras.push(sampleCameraAt(scene, i / steps));
+    }
+  } else {
+    cameras = scene.endCamera ? [scene.camera, scene.endCamera] : [scene.camera];
+  }
 
   if (points.length === 0) {
     let minTarget = Infinity;
@@ -399,17 +526,19 @@ function cameraAngleLabel(basis) {
 }
 
 /**
- * Detects camera move from `startBasis` to `endBasis`.
+ * Detects camera move from `startBasis` to `endBasis` (supporting explicit circular orbit paths).
  *
+ * @param {ReturnType<typeof normalizeScene>} scene
  * @param {ReturnType<typeof computeCameraBasis>} startBasis
  * @param {ReturnType<typeof computeCameraBasis> | null} endBasis
  * @param {string | null} startShotCode
  * @param {string | null} endShotCode
  */
-function detectCameraMove(startBasis, endBasis, startShotCode, endShotCode) {
-  if (!endBasis) {
+function detectCameraMove(scene, startBasis, endBasis, startShotCode, endShotCode) {
+  if (!endBasis || !scene.endCamera) {
     return {
       isMoving: false,
+      path: "static",
       type: "static",
       types: ["static"],
       description: "locked-off static camera",
@@ -430,6 +559,106 @@ function detectCameraMove(startBasis, endBasis, startShotCode, endShotCode) {
   const truckM = dot(delta, startBasis.right);
   const craneM = delta[1];
 
+  const tiltDeg = endBasis.pitchDeg - startBasis.pitchDeg;
+  const rollDeltaDeg = endBasis.rollDeg - startBasis.rollDeg;
+  const zoomDeltaMm = endBasis.fov.hFovDeg === startBasis.fov.hFovDeg
+    ? 0
+    : endBasis.fov.hFovDeg < startBasis.fov.hFovDeg
+      ? Math.abs(endBasis.fov.hFovDeg - startBasis.fov.hFovDeg)
+      : -Math.abs(endBasis.fov.hFovDeg - startBasis.fov.hFovDeg);
+
+  if (scene.endCamera.path === "orbit") {
+    const sweepDeg = computeOrbitSweepDeg(scene.camera, scene.endCamera);
+    const r0 = Math.hypot(
+      scene.camera.position[0] - scene.camera.target[0],
+      scene.camera.position[2] - scene.camera.target[2],
+    );
+    const r1 = Math.hypot(
+      scene.endCamera.position[0] - scene.endCamera.target[0],
+      scene.endCamera.position[2] - scene.endCamera.target[2],
+    );
+    const radiusDelta = r1 - r0;
+    const arcLength = Math.abs((sweepDeg * DEG) * ((r0 + r1) * 0.5));
+
+    /** @type {string[]} */
+    const types = [];
+    /** @type {string[]} */
+    const proseParts = [];
+
+    if (Math.abs(sweepDeg) > 0.5) {
+      const dir = sweepDeg > 0 ? "right" : "left";
+      types.push(sweepDeg > 0 ? "orbit-right" : "orbit-left");
+      proseParts.push(`${Math.abs(round(sweepDeg, 1))} degree orbit ${dir}`);
+    }
+    if (radiusDelta < -0.15) {
+      types.push("dolly-in");
+      proseParts.push("dolly in");
+    } else if (radiusDelta > 0.15) {
+      types.push("dolly-out");
+      proseParts.push("dolly out");
+    }
+    if (craneM > 0.15) {
+      types.push("crane-up");
+      proseParts.push("crane up");
+    } else if (craneM < -0.15) {
+      types.push("crane-down");
+      proseParts.push("crane down");
+    }
+    if (zoomDeltaMm > 2) {
+      types.push("zoom-in");
+      proseParts.push("zoom in");
+    } else if (zoomDeltaMm < -2) {
+      types.push("zoom-out");
+      proseParts.push("zoom out");
+    }
+    if (Math.abs(rollDeltaDeg) > 2) {
+      const rollType = rollDeltaDeg > 0 ? "roll-clockwise" : "roll-counterclockwise";
+      types.push(rollType);
+      proseParts.push(rollType.replaceAll("-", " "));
+    }
+
+    if (types.length === 0) {
+      return {
+        isMoving: false,
+        path: "orbit",
+        orbitDeg: round(sweepDeg, 2),
+        type: "static",
+        types: ["static"],
+        description: "locked-off static camera",
+        displacementM: round(displacementM),
+        dollyM: round(dollyM),
+        truckM: round(truckM),
+        craneM: round(craneM),
+        panDeg: 0,
+        tiltDeg: round(tiltDeg, 2),
+        rollDeltaDeg: round(rollDeltaDeg, 2),
+        zoomDeltaMm: round(zoomDeltaMm, 2),
+      };
+    }
+
+    const transition =
+      startShotCode && endShotCode && startShotCode !== endShotCode
+        ? ` from ${startShotCode} to ${endShotCode}`
+        : "";
+
+    return {
+      isMoving: true,
+      path: "orbit",
+      orbitDeg: round(sweepDeg, 2),
+      type: types[0],
+      types,
+      description: `${proseParts.join(" and ")}${transition}`,
+      displacementM: round(Math.max(displacementM, arcLength)),
+      dollyM: round(-radiusDelta),
+      truckM: round(truckM),
+      craneM: round(craneM),
+      panDeg: round(-sweepDeg, 2),
+      tiltDeg: round(tiltDeg, 2),
+      rollDeltaDeg: round(rollDeltaDeg, 2),
+      zoomDeltaMm: round(zoomDeltaMm, 2),
+    };
+  }
+
   // Signed horizontal yaw angle between start and end forward vectors around world +Y
   const sFwdXZ = normalize([startBasis.forward[0], 0, startBasis.forward[2]]);
   const eFwdXZ = normalize([endBasis.forward[0], 0, endBasis.forward[2]]);
@@ -439,13 +668,6 @@ function detectCameraMove(startBasis, endBasis, startShotCode, endShotCode) {
       : Math.atan2(cross(sFwdXZ, eFwdXZ)[1], Math.max(-1, Math.min(1, dot(sFwdXZ, eFwdXZ))));
   // Cross(start, end).y > 0 means CCW from above (panning left); negate for intuitive camera-right positive.
   const panDeg = -panRad * RAD;
-  const tiltDeg = endBasis.pitchDeg - startBasis.pitchDeg;
-  const rollDeltaDeg = endBasis.rollDeg - startBasis.rollDeg;
-  const zoomDeltaMm = endBasis.fov.hFovDeg === startBasis.fov.hFovDeg
-    ? 0
-    : endBasis.fov.hFovDeg < startBasis.fov.hFovDeg
-      ? Math.abs(endBasis.fov.hFovDeg - startBasis.fov.hFovDeg)
-      : -Math.abs(endBasis.fov.hFovDeg - startBasis.fov.hFovDeg);
 
   // Orbit check: both cameras look near the same target with similar distance and lateral arc
   const targetDelta = len(sub(endBasis.target, startBasis.target));
@@ -491,6 +713,7 @@ function detectCameraMove(startBasis, endBasis, startShotCode, endShotCode) {
   if (types.length === 0) {
     return {
       isMoving: false,
+      path: "linear",
       type: "static",
       types: ["static"],
       description: "locked-off static camera",
@@ -513,6 +736,7 @@ function detectCameraMove(startBasis, endBasis, startShotCode, endShotCode) {
 
   return {
     isMoving: true,
+    path: "linear",
     type: types[0],
     types,
     description: `${label}${transition}`,
@@ -525,6 +749,19 @@ function detectCameraMove(startBasis, endBasis, startShotCode, endShotCode) {
     rollDeltaDeg: round(rollDeltaDeg, 2),
     zoomDeltaMm: round(zoomDeltaMm, 2),
   };
+}
+
+/**
+ * Humanizes a screen-band token for visible-in-frame prose.
+ *
+ * @param {string} screenPosition
+ * @returns {string}
+ */
+function visibleScreenLabel(screenPosition) {
+  if (screenPosition === "off-screen-left") return "far screen left";
+  if (screenPosition === "off-screen-right") return "far screen right";
+  if (screenPosition === "behind-camera") return "screen center";
+  return humanDir(screenPosition);
 }
 
 /**
@@ -596,6 +833,7 @@ export function compilePrompt(sceneInput, options = {}) {
   const actors = scene.actors.map((actor) => {
     const mid = actorMidpoint(actor);
     const proj = projectToScreen(mid, startBasis);
+    const inFrame = isBoxInFrustum(actorBoundsCorners(actor), startBasis);
     const depthBucket = classifyDepthBucket(proj.distance, startDPrimary);
     const facingDirection = describeRelativeDirection(actor.facing, startBasis);
     const gazeDirection = describeRelativeDirection(actor.facing + actor.headYaw, startBasis);
@@ -621,7 +859,7 @@ export function compilePrompt(sceneInput, options = {}) {
       depthM: proj.depth,
       ndcX: proj.ndcX,
       ndcY: proj.ndcY,
-      inFrame: proj.inFrame,
+      inFrame,
       maskColor: actor.color,
     };
   });
@@ -631,6 +869,7 @@ export function compilePrompt(sceneInput, options = {}) {
     .map((block) => {
       const mid = /** @type {Vec3} */ ([block.position[0], block.position[1] + block.size[1] * 0.5, block.position[2]]);
       const proj = projectToScreen(mid, startBasis);
+      const inFrame = isBoxInFrustum(blockBoundsCorners(block), startBasis);
       return {
         id: block.id,
         label: block.label,
@@ -639,7 +878,7 @@ export function compilePrompt(sceneInput, options = {}) {
         depthBucket: classifyDepthBucket(proj.distance, startDPrimary),
         screenPosition: proj.horizontal,
         distanceM: proj.distance,
-        inFrame: proj.inFrame,
+        inFrame,
         maskColor: block.maskColor,
       };
     });
@@ -647,6 +886,7 @@ export function compilePrompt(sceneInput, options = {}) {
   const props = scene.props.map((prop) => {
     const mid = /** @type {Vec3} */ ([prop.position[0], prop.position[1] + prop.scale[1] * 0.5, prop.position[2]]);
     const proj = projectToScreen(mid, startBasis);
+    const inFrame = isBoxInFrustum(propBoundsCorners(prop), startBasis);
     return {
       id: prop.id,
       label: prop.label,
@@ -655,7 +895,7 @@ export function compilePrompt(sceneInput, options = {}) {
       depthBucket: classifyDepthBucket(proj.distance, startDPrimary),
       screenPosition: proj.horizontal,
       distanceM: proj.distance,
-      inFrame: proj.inFrame,
+      inFrame,
       maskColor: prop.maskColor,
     };
   });
@@ -700,11 +940,16 @@ export function compilePrompt(sceneInput, options = {}) {
   });
 
   const cameraMove = detectCameraMove(
+    scene,
     startBasis,
     endBasis,
     startShotSize?.code ?? null,
     endShotSize?.code ?? null,
   );
+
+  const visibleActors = actors.filter((a) => a.inFrame);
+  const visibleBlocks = setBlocks.filter((b) => b.inFrame);
+  const visibleProps = props.filter((p) => p.inFrame);
 
   const angleLabel = cameraAngleLabel(startBasis);
   const lensDesc = `${scene.camera.lensMm}mm ${lensCharacter(scene.camera.lensMm)}`;
@@ -715,8 +960,8 @@ export function compilePrompt(sceneInput, options = {}) {
 
   // Build strictly positive-only MasterGrade blocks (zero negation cues).
   const subjectLines =
-    actors.length > 0
-      ? actors.map((a) => {
+    visibleActors.length > 0
+      ? visibleActors.map((a) => {
           const desc = a.characterDescription ? ` (${a.characterDescription})` : "";
           const wardrobe = a.characterWardrobe ? `, wearing ${a.characterWardrobe}` : "";
           const gazePart =
@@ -729,9 +974,9 @@ export function compilePrompt(sceneInput, options = {}) {
   const subjectBlock = `${subjectLines.join("; ")}.`;
 
   const blockingParts = [
-    ...actors.map((a) => `${a.displayName} in ${a.depthBucket} ${humanDir(a.screenPosition)}`),
-    ...setBlocks.map((b) => `${b.label} (${b.kind}) in ${b.depthBucket} ${humanDir(b.screenPosition)}`),
-    ...props.map((p) => `${p.label} prop in ${p.depthBucket} ${humanDir(p.screenPosition)}`),
+    ...visibleActors.map((a) => `${a.displayName} in ${a.depthBucket} ${visibleScreenLabel(a.screenPosition)}`),
+    ...visibleBlocks.map((b) => `${b.label} (${b.kind}) in ${b.depthBucket} ${visibleScreenLabel(b.screenPosition)}`),
+    ...visibleProps.map((p) => `${p.label} prop in ${p.depthBucket} ${visibleScreenLabel(p.screenPosition)}`),
   ];
   const framingPrefix = startShotSize
     ? `${startShotSize.code} (${startShotSize.label}), ${angleLabel} framing`
@@ -785,9 +1030,9 @@ export function compilePrompt(sceneInput, options = {}) {
   if (startShotSize) summaryParts.push(`${startShotSize.code} ${angleLabel} ${lensDesc}`);
   else summaryParts.push(`${angleLabel} ${lensDesc}`);
   if (cameraMove.isMoving) summaryParts.push(cameraMove.description);
-  if (actors.length > 0) {
+  if (visibleActors.length > 0) {
     summaryParts.push(
-      actors.map((a) => `${a.displayName} ${a.depthBucket} ${humanDir(a.screenPosition)}`).join(", "),
+      visibleActors.map((a) => `${a.displayName} ${a.depthBucket} ${visibleScreenLabel(a.screenPosition)}`).join(", "),
     );
   }
   const summary = summaryParts.join(" — ");
@@ -836,6 +1081,8 @@ export function compilePrompt(sceneInput, options = {}) {
           rollDeg: round(endBasis.rollDeg, 2),
           angle: cameraAngleLabel(endBasis),
           straightVerticalFallback: endBasis.straightVertical,
+          path: scene.endCamera?.path ?? "linear",
+          ...(scene.endCamera?.orbitDeg !== undefined ? { orbitDeg: round(scene.endCamera.orbitDeg, 2) } : {}),
         }
       : null,
     cameraMove,

@@ -1,0 +1,55 @@
+{
+  "name": "@mastergrade/masterstage",
+  "version": "0.1.0",
+  "description": "Agent-first 3D shot-staging companion for Framefields and MasterGrade.",
+  "license": "MIT",
+  "homepage": "https://mastergrade.pro",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/slpstream/masterstage.git"
+  },
+  "bugs": {
+    "url": "https://github.com/slpstream/masterstage/issues"
+  },
+  "keywords": [
+    "mastergrade",
+    "framefields",
+    "webgpu",
+    "3d",
+    "shot-staging",
+    "cinematography",
+    "storyboard",
+    "controlnet",
+    "depth-map",
+    "mcp",
+    "ai-video"
+  ],
+  "type": "module",
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "bin": {
+    "masterstage": "./src/cli.ts"
+  },
+  "exports": {
+    "./schema": "./src/schema.js",
+    "./prompt-compiler": "./src/prompt-compiler.js"
+  },
+  "files": [
+    "LICENSE",
+    "README.md",
+    "INSTALL.md",
+    "MCP.md",
+    "AGENTS.md",
+    "assets/img/",
+    "deploy/",
+    "mcp.json.example",
+    "run_local.sh",
+    "src/",
+    "web/"
+  ],
+  "masterstage": {
+    "testedFramefieldsVersion": "3.0.2",
+    "testedFramefieldsCommit": "92fd5b84"
+  }
+}

@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>MasterStage Browser-Safe ESM Smoke Test</title>
+    <style>
+      body {
+        font-family: system-ui, sans-serif;
+        background: #13140e;
+        color: #e4e3d9;
+        padding: 24px;
+      }
+      #status {
+        font-size: 20px;
+        font-weight: 700;
+        padding: 12px 16px;
+        border: 1px solid #444932;
+        display: inline-block;
+      }
+      .pass { color: #caf300; }
+      .fail { color: #e05a5a; }
+      pre {
+        background: #0e0f09;
+        border: 1px solid #444932;
+        padding: 16px;
+        white-space: pre-wrap;
+        font-size: 13px;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>MasterStage Browser-Safe ESM Smoke Test</h1>
+    <div id="status">RUNNING</div>
+    <pre id="output"></pre>
+    <script type="module">
+      import {
+        SCHEMA_VERSION,
+        PRESET_NAMES,
+        getPresetScene,
+        validateScene,
+        normalizeScene,
+        computeLensFov,
+      } from "../src/schema.js";
+      import { compilePrompt } from "../src/prompt-compiler.js";
+
+      const statusEl = document.getElementById("status");
+      const outEl = document.getElementById("output");
+      const assert = (cond, msg) => {
+        if (!cond) throw new Error(msg);
+      };
+
+      try {
+        assert(SCHEMA_VERSION === "1.0", "SCHEMA_VERSION must be 1.0");
+        assert(PRESET_NAMES.length >= 5, "Expected at least 5 presets");
+
+        const preset = getPresetScene("two-shot-dialogue");
+        const val = validateScene(preset);
+        assert(val.valid, "two-shot-dialogue preset must validate: " + JSON.stringify(val.errors));
+
+        const norm = normalizeScene(preset);
+        const fov = computeLensFov(35, norm.aspect);
+        assert(fov.hFovDeg > fov.vFovDeg, "16:9 hFov must exceed vFov");
+
+        const compiled = compilePrompt(norm);
+        const headers = [
+          "## Subject:",
+          "## Composition:",
+          "## Lighting / Atmosphere:",
+          "## Style:",
+          "## Camera:",
+          "## Physics / Dynamics:",
+        ];
+        for (const h of headers) {
+          assert(compiled.mastergradeMarkdown.includes(h), "Missing header: " + h);
+        }
+        assert(
+          !/\b(?:do not|don't|dont|never|without|not|no)\b/i.test(compiled.mastergradeMarkdown),
+          "Positive blocks must remain free of negation cues",
+        );
+
+        statusEl.textContent = "PASS";
+        statusEl.className = "pass";
+        outEl.textContent = compiled.mastergradeMarkdown;
+      } catch (err) {
+        statusEl.textContent = "FAIL: " + err.message;
+        statusEl.className = "fail";
+        console.error(err);
+      }
+    </script>
+  </body>
+</html>

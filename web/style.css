@@ -1,0 +1,648 @@
+/* ==========================================================================
+   MASTERGRADE // MASTERSTAGE — Shared 2D Blocking Pad & Local Live-Render UI
+   Uses MasterGrade Pro 2.0 HUD design tokens (#13140e, #caf300, Rajdhani,
+   Hubot Sans). Zero external CSS framework dependencies.
+   ========================================================================== */
+
+:root {
+  --mg-bg: #13140e;
+  --mg-lowest: #0e0f09;
+  --mg-low: #1b1c16;
+  --mg-surface: #1f201a;
+  --mg-high: #2a2a24;
+  --mg-highest: #35352f;
+
+  --mg-green: #caf300;
+  --mg-green-peak: #d4ff00;
+  --mg-green-dim: #b0d500;
+  --mg-on-green: #171e00;
+
+  --mg-text: #e4e3d9;
+  --mg-text-muted: #c5c9ac;
+  --mg-outline: #8f9378;
+  --mg-border: #444932;
+
+  --mg-status-pending: #e5b84b;
+  --mg-status-verify: #8ba8b8;
+  --mg-status-danger: #e05a5a;
+
+  --ms-font-hud: "Rajdhani", system-ui, sans-serif;
+  --ms-font-body: "Hubot Sans", system-ui, -apple-system, sans-serif;
+  --ms-font-mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  --ms-radius: 0.125rem;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background-color: var(--mg-bg);
+  color: var(--mg-text);
+  font-family: var(--ms-font-body);
+  -webkit-font-smoothing: antialiased;
+}
+
+body.ms-standalone {
+  height: 100dvh;
+  overflow: hidden;
+  background-image:
+    radial-gradient(circle at 50% 0%, rgba(202, 243, 0, 0.055) 0%, transparent 50%),
+    linear-gradient(to right, rgba(202, 243, 0, 0.025) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(202, 243, 0, 0.025) 1px, transparent 1px);
+  background-size: 100% 100%, 48px 48px, 48px 48px;
+}
+
+.ms-app {
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
+  min-height: 600px;
+  color: var(--mg-text);
+  font-family: var(--ms-font-body);
+  background-color: var(--mg-bg);
+  background-image:
+    linear-gradient(to right, rgba(202, 243, 0, 0.022) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(202, 243, 0, 0.022) 1px, transparent 1px);
+  background-size: 48px 48px;
+}
+
+body.mg-portal .ms-app {
+  height: calc(100dvh - 64px);
+}
+
+/* ── Top HUD Bar ── */
+.ms-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 14px;
+  background: rgba(27, 28, 22, 0.94);
+  border-bottom: 1px solid rgba(68, 73, 50, 0.65);
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
+.ms-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.ms-brand-title {
+  font-family: var(--ms-font-hud);
+  font-size: 0.92rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.18em;
+  color: var(--mg-text);
+  white-space: nowrap;
+}
+
+.ms-brand-title span {
+  color: var(--mg-green);
+}
+
+.ms-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 7px;
+  border-radius: var(--ms-radius);
+  border: 1px solid rgba(68, 73, 50, 0.85);
+  background: var(--mg-lowest);
+  font-family: var(--ms-font-hud);
+  font-size: 0.65rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.14em;
+  color: var(--mg-text-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.ms-badge.is-accent {
+  border-color: rgba(202, 243, 0, 0.45);
+  color: var(--mg-green);
+  background: rgba(202, 243, 0, 0.08);
+}
+
+.ms-badge.is-warn {
+  border-color: rgba(229, 184, 75, 0.5);
+  color: var(--mg-status-pending);
+}
+
+.ms-badge.is-danger {
+  border-color: rgba(224, 90, 90, 0.55);
+  color: var(--mg-status-danger);
+}
+
+.ms-topbar-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* ── Buttons & Inputs ── */
+.ms-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border-radius: var(--ms-radius);
+  border: 1px solid rgba(68, 73, 50, 0.85);
+  background: var(--mg-low);
+  color: var(--mg-text);
+  font-family: var(--ms-font-hud);
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.13em;
+  cursor: pointer;
+  text-decoration: none;
+  white-space: nowrap;
+  transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
+}
+
+.ms-btn:hover:not(:disabled) {
+  border-color: rgba(202, 243, 0, 0.55);
+  color: #ffffff;
+  background: var(--mg-high);
+}
+
+.ms-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.ms-btn.is-primary {
+  background: var(--mg-green);
+  border-color: var(--mg-green);
+  color: var(--mg-on-green);
+}
+
+.ms-btn.is-primary:hover:not(:disabled) {
+  background: var(--mg-green-peak);
+  border-color: var(--mg-green-peak);
+  color: var(--mg-on-green);
+}
+
+.ms-btn.is-active {
+  border-color: var(--mg-green);
+  color: var(--mg-green);
+  background: rgba(202, 243, 0, 0.1);
+}
+
+.ms-btn.is-danger {
+  border-color: rgba(224, 90, 90, 0.45);
+  color: var(--mg-status-danger);
+}
+
+.ms-btn.is-danger:hover:not(:disabled) {
+  background: rgba(224, 90, 90, 0.12);
+  border-color: var(--mg-status-danger);
+}
+
+.ms-btn-sm {
+  padding: 3px 7px;
+  font-size: 0.65rem;
+}
+
+.ms-select,
+.ms-input,
+.ms-textarea {
+  background: var(--mg-lowest);
+  color: var(--mg-text);
+  border: 1px solid rgba(68, 73, 50, 0.85);
+  border-radius: var(--ms-radius);
+  padding: 4px 7px;
+  font-family: var(--ms-font-body);
+  font-size: 0.78rem;
+  font-variant-numeric: tabular-nums;
+  outline: none;
+  width: 100%;
+  min-width: 0;
+}
+
+.ms-select:focus,
+.ms-input:focus,
+.ms-textarea:focus {
+  border-color: var(--mg-green);
+}
+
+.ms-select-inline {
+  width: auto;
+  font-family: var(--ms-font-hud);
+  font-size: 0.72rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+}
+
+/* ── Main 3-Column Workstation Grid ── */
+.ms-workspace {
+  display: grid;
+  grid-template-columns: 230px minmax(0, 1fr) 340px;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* ── Panels ── */
+.ms-rail {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: rgba(19, 20, 14, 0.94);
+  overflow-y: auto;
+}
+
+.ms-rail-left {
+  border-right: 1px solid rgba(68, 73, 50, 0.55);
+}
+
+.ms-rail-right {
+  border-left: 1px solid rgba(68, 73, 50, 0.55);
+}
+
+.ms-panel {
+  position: relative;
+  border-bottom: 1px solid rgba(68, 73, 50, 0.45);
+  padding: 10px 12px;
+}
+
+.ms-panel-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin: 0 0 8px 0;
+  font-family: var(--ms-font-hud);
+  font-size: 0.7rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.18em;
+  color: var(--mg-green);
+}
+
+/* ── Outliner & Shots List ── */
+.ms-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.ms-list-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+  padding: 5px 8px;
+  border-radius: var(--ms-radius);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--mg-text-muted);
+  font-family: var(--ms-font-body);
+  font-size: 0.78rem;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ms-list-item:hover {
+  background: var(--mg-surface);
+  color: var(--mg-text);
+}
+
+.ms-list-item.is-selected {
+  background: rgba(202, 243, 0, 0.09);
+  border-color: rgba(202, 243, 0, 0.45);
+  color: #ffffff;
+}
+
+.ms-item-left {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.ms-swatch {
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  flex-shrink: 0;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+}
+
+.ms-swatch.is-round {
+  border-radius: 50%;
+}
+
+.ms-item-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ms-item-meta {
+  font-family: var(--ms-font-hud);
+  font-size: 0.62rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--mg-outline);
+  flex-shrink: 0;
+}
+
+.ms-add-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 5px;
+  margin-top: 8px;
+}
+
+/* ── Center Canvas & Pass Viewer ── */
+.ms-center {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  padding: 10px;
+  gap: 10px;
+  overflow: hidden;
+}
+
+.ms-pads {
+  display: grid;
+  grid-template-columns: 1.3fr 1fr;
+  gap: 10px;
+  flex: 1;
+  min-height: 240px;
+}
+
+.ms-center.has-viewer .ms-pads {
+  flex: 0.56;
+  min-height: 200px;
+}
+
+.ms-canvas-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--mg-lowest);
+  border: 1px solid rgba(68, 73, 50, 0.55);
+  border-radius: var(--ms-radius);
+  overflow: hidden;
+}
+
+.ms-canvas-card::after {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  pointer-events: none;
+  background:
+    linear-gradient(rgba(202, 243, 0, 0.35), rgba(202, 243, 0, 0.35)) 0 0 / 12px 1px no-repeat,
+    linear-gradient(rgba(202, 243, 0, 0.35), rgba(202, 243, 0, 0.35)) 0 0 / 1px 12px no-repeat,
+    linear-gradient(rgba(202, 243, 0, 0.35), rgba(202, 243, 0, 0.35)) 100% 0 / 12px 1px no-repeat,
+    linear-gradient(rgba(202, 243, 0, 0.35), rgba(202, 243, 0, 0.35)) 100% 0 / 1px 12px no-repeat,
+    linear-gradient(rgba(202, 243, 0, 0.35), rgba(202, 243, 0, 0.35)) 0 100% / 12px 1px no-repeat,
+    linear-gradient(rgba(202, 243, 0, 0.35), rgba(202, 243, 0, 0.35)) 0 100% / 1px 12px no-repeat,
+    linear-gradient(rgba(202, 243, 0, 0.35), rgba(202, 243, 0, 0.35)) 100% 100% / 12px 1px no-repeat,
+    linear-gradient(rgba(202, 243, 0, 0.35), rgba(202, 243, 0, 0.35)) 100% 100% / 1px 12px no-repeat;
+}
+
+.ms-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 10px;
+  background: rgba(27, 28, 22, 0.85);
+  border-bottom: 1px solid rgba(68, 73, 50, 0.45);
+  font-family: var(--ms-font-hud);
+  font-size: 0.65rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.16em;
+  color: var(--mg-text-muted);
+  flex-shrink: 0;
+}
+
+.ms-canvas-wrap {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  overflow: hidden;
+}
+
+.ms-canvas-wrap canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+  cursor: crosshair;
+}
+
+/* ── Live Framefields Pass Viewer (Local Mode) ── */
+.ms-viewer {
+  display: flex;
+  flex-direction: column;
+  flex: 0.44;
+  min-height: 180px;
+  background: var(--mg-lowest);
+  border: 1px solid rgba(68, 73, 50, 0.55);
+  border-radius: var(--ms-radius);
+  overflow: hidden;
+}
+
+.ms-pass-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.ms-viewer-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #070805;
+  padding: 6px;
+  overflow: hidden;
+}
+
+.ms-viewer-body img,
+.ms-viewer-body video {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  border: 1px solid rgba(68, 73, 50, 0.35);
+}
+
+.ms-viewer-empty {
+  color: var(--mg-outline);
+  font-family: var(--ms-font-hud);
+  font-size: 0.78rem;
+  text-transform: uppercase;
+  letter-spacing: 0.15em;
+  text-align: center;
+  padding: 16px;
+}
+
+.ms-render-opts {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-family: var(--ms-font-hud);
+  font-size: 0.65rem;
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+  color: var(--mg-text-muted);
+}
+
+.ms-render-opts label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+}
+
+/* ── Inspector Fields ── */
+.ms-field-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 7px;
+}
+
+.ms-field-grid-3 {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1fr;
+  gap: 5px;
+}
+
+.ms-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin-bottom: 7px;
+}
+
+.ms-field label {
+  font-family: var(--ms-font-hud);
+  font-size: 0.62rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.14em;
+  color: var(--mg-outline);
+}
+
+.ms-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--ms-font-hud);
+  font-size: 0.68rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.12em;
+  color: var(--mg-text-muted);
+  cursor: pointer;
+  margin-bottom: 6px;
+}
+
+/* ── Prompt Output ── */
+.ms-prompt-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-bottom: 8px;
+}
+
+.ms-prompt-pre {
+  margin: 0;
+  padding: 9px;
+  background: var(--mg-lowest);
+  border: 1px solid rgba(68, 73, 50, 0.55);
+  border-radius: var(--ms-radius);
+  color: var(--mg-text);
+  font-family: var(--ms-font-mono);
+  font-size: 0.71rem;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 290px;
+  overflow-y: auto;
+}
+
+.ms-prompt-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.ms-status-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 4px 12px;
+  border-top: 1px solid rgba(68, 73, 50, 0.55);
+  background: var(--mg-lowest);
+  font-family: var(--ms-font-hud);
+  font-size: 0.66rem;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--mg-text-muted);
+  flex-shrink: 0;
+}
+
+.ms-status-bar.is-error {
+  color: var(--mg-status-danger);
+}
+
+.ms-status-bar.is-ok {
+  color: var(--mg-green);
+}
+
+@media (max-width: 1120px) {
+  .ms-workspace {
+    grid-template-columns: 1fr;
+    overflow-y: auto;
+  }
+  .ms-app {
+    height: auto;
+    min-height: 100dvh;
+  }
+  .ms-rail {
+    overflow-y: visible;
+    border: none;
+    border-bottom: 1px solid rgba(68, 73, 50, 0.55);
+  }
+  .ms-pads {
+    grid-template-columns: 1fr;
+    min-height: 520px;
+    flex: none;
+  }
+  .ms-canvas-card {
+    min-height: 280px;
+  }
+  .ms-viewer {
+    min-height: 260px;
+    flex: none;
+  }
+}

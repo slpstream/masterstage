@@ -1,0 +1,7 @@
+docs/
+out/
+shots/
+tmp/
+node_modules/
+*.log
+.DS_Store

@@ -1,0 +1,18 @@
+{
+  "mcpServers": {
+    "mastergrade": {
+      "command": "uv",
+      "args": ["run", "--directory", "/path/to/MasterGrade/mcp", "mastergrade-mcp"],
+      "env": {
+        "MASTERGRADE_DATA": "/path/to/MasterGrade/shared-data"
+      }
+    },
+    "masterstage": {
+      "command": "node",
+      "args": ["/path/to/masterstage/src/mcp.ts"],
+      "env": {
+        "FRAMEFIELDS_DIR": "/path/to/framefields/packages/framefields"
+      }
+    }
+  }
+}
